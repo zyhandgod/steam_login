@@ -1,4 +1,4 @@
-Steam Login Lite 3.0.7 · Windows 轻量原生绿色版
+Steam Login Lite 3.0.8 · Windows 轻量原生绿色版
 
 完整解压 ZIP，双击 SteamLoginLite.exe。6 个文件请放在一起，不要单独移动 EXE。
 本工具无需安装，Windows 10/11 x64 需 .NET Framework 4.8（最新系统通常已有）。
