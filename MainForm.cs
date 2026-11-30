@@ -97,7 +97,8 @@ namespace SteamLoginLite
             _grid.RowTemplate.Height = 32; _grid.ColumnHeadersHeight = 32; _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             _grid.DefaultCellStyle.WrapMode = DataGridViewTriState.False; _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(223, 235, 252); _grid.DefaultCellStyle.SelectionForeColor = SystemColors.ControlText;
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "选", Width = 30, SortMode = DataGridViewColumnSortMode.NotSortable });
-            AddColumn("Username", "Steam 账号", 160, sortable: true); AddColumn("Source", "标记", 76); AddColumn("GameId", "游戏昵称 / 查询标识", 165);
+            AddColumn("Username", "Steam 账号", 180, sortable: true);
+            AddColumn("GameId", "游戏昵称 / 查询标识", 165);
             AddColumn("Level", "生存等级", 84, sortable: true); AddColumn("Status", "账号状态", 80); AddColumn("Note", "备注", 155);
             AddColumn("LoginTime", "最近登录", 90, sortable: true);
             AddColumn("Time", "最近查询", 90, sortable: true);
@@ -108,7 +109,7 @@ namespace SteamLoginLite
                 var column = _grid.Columns[name];
                 column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
                 column.FillWeight = name == "Note" ? 140 : 150;
-                column.MinimumWidth = name == "Note" ? 80 : 110;
+                column.MinimumWidth = name == "Username" ? 155 : name == "Note" ? 80 : 110;
             }
             _grid.CurrentCellDirtyStateChanged += (_, __) => { if (_grid.IsCurrentCellDirty) _grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
             _grid.CellValueChanged += (_, e) => {
@@ -177,17 +178,17 @@ namespace SteamLoginLite
                 foreach (var account in PageAccounts())
                 {
                     var current = account.Id == _data.CurrentAccountId;
-                    var source = current ? (account.Id == switchedId ? "已登录" : "当前") : "";
-                    if (account.IsLocalAccount) source += current ? " · 本机" : "本机";
-                    var index = _grid.Rows.Add(_selected.Contains(account.Id), account.Username, source, account.EffectiveGameId, account.Level.HasValue ? (account.Tier.HasValue ? account.Tier + " 阶 · " : "") + account.Level + " 级" : "—", account.Status, account.Note, Stamp(account.LastLoginAt), Stamp(account.LastQueryAt));
+                    var accountLabel = current ? account.Username + (account.Id == switchedId ? " · 已登录" : " · 当前") : account.Username;
+                    var index = _grid.Rows.Add(_selected.Contains(account.Id), accountLabel, account.EffectiveGameId, account.Level.HasValue ? (account.Tier.HasValue ? account.Tier + " 阶 · " : "") + account.Level + " 级" : "—", account.Status, account.Note, Stamp(account.LastLoginAt), Stamp(account.LastQueryAt));
                     var row = _grid.Rows[index]; row.Tag = account;
-                    row.Cells["Source"].ToolTipText = account.IsLocalAccount ? (account.CanUseSavedLogin ? "本机记录，可尝试使用 Steam 已记住的登录状态" : "本机记录，需补充密码或在 Steam 登录") : "工具保存的账号";
+                    var loginSource = account.IsLocalAccount ? (account.CanUseSavedLogin ? "本机记录，可尝试使用 Steam 已记住的登录状态" : "本机记录，需补充密码或在 Steam 登录") : "工具保存的账号";
+                    row.Cells["Username"].ToolTipText = accountLabel + Environment.NewLine + loginSource;
                     row.Cells["Note"].ToolTipText = account.Note; row.Cells["GameId"].ToolTipText = account.EffectiveGameId;
                     row.Cells["LoginTime"].ToolTipText = account.LastLoginAt > 0 ? account.LastLoginText : "暂无工具切号记录";
                     if (current) {
                         row.DefaultCellStyle.BackColor = Color.FromArgb(218, 242, 225);
                         row.DefaultCellStyle.SelectionBackColor = Color.FromArgb(193, 228, 205);
-                        row.Cells["Source"].Style.ForeColor = Color.DarkGreen;
+                        row.Cells["Username"].Style.ForeColor = Color.DarkGreen;
                     }
                     row.Cells["Status"].Style.ForeColor = account.Status == "正常" ? Color.DarkGreen : account.Status == "永久封禁" ? Color.Firebrick : account.Status == "临时封禁" ? Color.DarkGoldenrod : SystemColors.GrayText;
                 }

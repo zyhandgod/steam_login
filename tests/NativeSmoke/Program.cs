@@ -39,8 +39,12 @@ internal static class NativeSmoke
                     var firstRow = form.Grid.Rows[0];
                     Check(Convert.ToString(firstRow.Cells["LoginTime"].Value) != "—" && !Equals(firstRow.Cells["LoginTime"].Value, firstRow.Cells["Time"].Value), "Recent login displays its own saved timestamp");
                     Check(Convert.ToString(form.Grid.Rows[4].Cells["LoginTime"].Value) == "—", "An account without a saved login time displays a dash");
-                    Check(Convert.ToString(form.Grid.Rows[0].Cells["Source"].Value).Contains("当前"), "Verified current marker");
-                    Check(Convert.ToString(form.Grid.Rows[1].Cells["Source"].Value).Contains("本机"), "Local source marker");
+                    Check(!form.Grid.Columns.Contains("Source"), "Account state fits in the username column");
+                    var currentName = firstRow.Cells["Username"];
+                    Check(Convert.ToString(currentName.Value) == form.Data.Accounts[0].Username + " · 当前", "The current state appears next to the account name");
+                    var localName = form.Grid.Rows[1].Cells["Username"];
+                    Check(Convert.ToString(localName.Value) == form.Data.Accounts[1].Username && localName.ToolTipText.Contains("本机记录"), "Local Steam records appear only in the account tooltip");
+                    Check(form.Grid.Rows[4].Cells["Username"].ToolTipText.Contains("工具保存的账号"), "The tooltip distinguishes tool-only accounts");
                     Check(Convert.ToString(form.Grid.Rows[1].Cells["Note"].Value) == "", "Empty note has no fallback");
                     using (var importer = new ImportDialog()) {
                         importer.Show(form);
@@ -81,7 +85,7 @@ internal static class NativeSmoke
                         Check(!form.LoginInProgress && nextAccount.LastLoginAt > previousLogin, "Successful launch stops progress and records the switch without a Steam login event");
                         Check(Form.ActiveForm == other && !form.TopMost, "Session refresh must not steal foreground or set topmost");
                         var activeRow = form.Grid.Rows.Cast<DataGridViewRow>().Single(r => (r.Tag as AccountRecord)?.Id == nextAccount.Id);
-                        Check(Convert.ToString(activeRow.Cells["Source"].Value).Contains("已登录"), "Successful switch marks the target as logged in immediately");
+                        Check(Convert.ToString(activeRow.Cells["Username"].Value) == nextAccount.Username + " · 已登录", "Successful switch marks the account name as logged in immediately");
                         Check(Convert.ToString(activeRow.Cells["LoginTime"].Value) != "—" && activeRow.Cells["LoginTime"].ToolTipText == nextAccount.LastLoginText, "Successful switch immediately displays the new login time and full date tooltip");
                         Check(activeRow.DefaultCellStyle.BackColor != Color.Empty && activeRow.DefaultCellStyle.SelectionBackColor != Color.Empty, "Current row stays highlighted even when selected");
                         other.Close();
@@ -102,10 +106,10 @@ internal static class NativeSmoke
                     Check(!form.LoginInProgress && status.Text == "已切换到目标账号。" && nextAccount.LastLoginAt == confirmedLogin, "Background window handling cannot replace the switch result or restart progress");
                     form.ApplyCurrentSession(currentId);
                     form.ApplyCurrentSession("");
-                    Check(form.Data.CurrentAccountId == nextAccount.Id && form.Grid.Rows.Cast<DataGridViewRow>().Any(r => Convert.ToString(r.Cells["Source"].Value).Contains("已登录")), "Steam reporting no session or the previous session leaves the switched row selected");
+                    Check(form.Data.CurrentAccountId == nextAccount.Id && form.Grid.Rows.Cast<DataGridViewRow>().Any(r => Convert.ToString(r.Cells["Username"].Value).EndsWith(" · 已登录", StringComparison.Ordinal)), "Steam reporting no session or the previous session leaves the switched row selected");
                     form.Data.Settings.SteamPath = @"C:\Fixture\OtherSteam\steam.exe";
                     form.ApplyCurrentSession("");
-                    Check(form.Grid.Rows.Cast<DataGridViewRow>().All(r => !Convert.ToString(r.Cells["Source"].Value).Contains("已登录")), "Another Steam installation does not inherit the switch marker");
+                    Check(form.Grid.Rows.Cast<DataGridViewRow>().All(r => !Convert.ToString(r.Cells["Username"].Value).EndsWith(" · 已登录", StringComparison.Ordinal)), "Another Steam installation does not inherit the switch marker");
                     form.ApplyCurrentSession(currentId);
                     form.SmokeNextPage(); form.SmokeSearch("no-match");
                     form.LocateAccount(nextAccount);
@@ -156,6 +160,8 @@ internal static class NativeSmoke
                     }
                     if (failure != null) throw failure;
                     Check(form.Data.Accounts[0].Note == "已保存备注" && oldData.Accounts[0].Note == "常用账号", "Edit survives concurrent snapshot reload by resolving stable account ID");
+                    var previewAccount = form.Data.Accounts[0];
+                    form.ApplySteamStatus(0, previewAccount.Id, previewAccount.Username, "switched", "已切换到 " + previewAccount.Username + "。");
                     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(screenshot)));
                     using (var bitmap = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size)); bitmap.Save(screenshot); }
                     Console.WriteLine("PASS: native UI, 28 isolated demo accounts, notes, markers, pagination, cross-page selection, search, preferences, screenshot.");
