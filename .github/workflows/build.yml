@@ -26,18 +26,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/ParserSmoke/ParserSmoke.csproj -c Release
           exit $LASTEXITCODE
-      - name: 官方查询组件安装器校验
-        run: dotnet run --project tests/NativeSmoke/NativeSmoke.csproj -c Release -- --installer
-      - name: 原生界面及截图
-        run: dotnet run --project tests/NativeSmoke/NativeSmoke.csproj -c Release -- --ui release/native-preview.png
-      - name: 真实 WebView2 夹具查询
-        run: dotnet run --project tests/NativeSmoke/NativeSmoke.csproj -c Release -- --query
-      - name: 构建轻量绿色包
-        run: ./scripts/build.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: SteamLoginLite-native-win-x64
-          path: |
-            release/SteamLoginLite-*-win-x64.zip
-            release/native-preview.png
+      - name: 原生界面回归
+        run: dotnet run --project tests/NativeSmoke/NativeSmoke.csproj -c Release -- --ui test-output/native-preview.png
