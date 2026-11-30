@@ -34,6 +34,11 @@ internal static class NativeSmoke
                     Check(form.Data.Accounts.Count == 28 && form.Grid.Rows.Count == 20, "Default page and isolated preview data");
                     Check(Convert.ToString(form.Grid.Rows[0].Cells["Level"].Value).Contains("阶"), "Survival tier remains visible");
                     Check(form.Grid.Columns["Note"].Index == form.Grid.Columns["Status"].Index + 1, "Note column must follow ban status");
+                    var loginColumn = form.Grid.Columns["LoginTime"];
+                    Check(loginColumn.HeaderText == "最近登录" && loginColumn.DisplayIndex + 1 == form.Grid.Columns["Time"].DisplayIndex, "Recent login appears immediately before recent query");
+                    var firstRow = form.Grid.Rows[0];
+                    Check(Convert.ToString(firstRow.Cells["LoginTime"].Value) != "—" && !Equals(firstRow.Cells["LoginTime"].Value, firstRow.Cells["Time"].Value), "Recent login displays its own saved timestamp");
+                    Check(Convert.ToString(form.Grid.Rows[4].Cells["LoginTime"].Value) == "—", "An account without a saved login time displays a dash");
                     Check(Convert.ToString(form.Grid.Rows[0].Cells["Source"].Value).Contains("当前"), "Verified current marker");
                     Check(Convert.ToString(form.Grid.Rows[1].Cells["Source"].Value).Contains("本机"), "Local source marker");
                     Check(Convert.ToString(form.Grid.Rows[1].Cells["Note"].Value) == "", "Empty note has no fallback");
@@ -77,6 +82,7 @@ internal static class NativeSmoke
                         Check(Form.ActiveForm == other && !form.TopMost, "Session refresh must not steal foreground or set topmost");
                         var activeRow = form.Grid.Rows.Cast<DataGridViewRow>().Single(r => (r.Tag as AccountRecord)?.Id == nextAccount.Id);
                         Check(Convert.ToString(activeRow.Cells["Source"].Value).Contains("已登录"), "Successful switch marks the target as logged in immediately");
+                        Check(Convert.ToString(activeRow.Cells["LoginTime"].Value) != "—" && activeRow.Cells["LoginTime"].ToolTipText == nextAccount.LastLoginText, "Successful switch immediately displays the new login time and full date tooltip");
                         Check(activeRow.DefaultCellStyle.BackColor != Color.Empty && activeRow.DefaultCellStyle.SelectionBackColor != Color.Empty, "Current row stays highlighted even when selected");
                         other.Close();
                     }
@@ -126,6 +132,11 @@ internal static class NativeSmoke
                     var editButton = form.Grid.GetCellDisplayRectangle(form.Grid.Columns["Edit"].Index, 0, false);
                     Check(editButton.Width > 0 && editButton.Right <= form.Grid.ClientSize.Width, "All action buttons visible without scrolling");
                     Check(note.Width > 0 && note.Right <= form.Grid.ClientSize.Width, "Notes visible without horizontal scrolling");
+                    var originalSize = form.Size;
+                    form.Size = form.MinimumSize; form.PerformLayout();
+                    var narrowEdit = form.Grid.GetCellDisplayRectangle(form.Grid.Columns["Edit"].Index, 0, false);
+                    Check(narrowEdit.Width > 0 && narrowEdit.Right <= form.Grid.ClientSize.Width, "Recent login fits at minimum window width without hiding the action buttons");
+                    form.Size = originalSize; form.PerformLayout();
                     var oldData = form.Data;
                     using (var editTimer = new Timer { Interval = 150 })
                     {

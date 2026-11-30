@@ -97,11 +97,19 @@ namespace SteamLoginLite
             _grid.RowTemplate.Height = 32; _grid.ColumnHeadersHeight = 32; _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             _grid.DefaultCellStyle.WrapMode = DataGridViewTriState.False; _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(223, 235, 252); _grid.DefaultCellStyle.SelectionForeColor = SystemColors.ControlText;
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = "选", Width = 30, SortMode = DataGridViewColumnSortMode.NotSortable });
-            AddColumn("Username", "Steam 账号", 160); AddColumn("Source", "标记", 76); AddColumn("GameId", "游戏昵称 / 查询标识", 165);
-            AddColumn("Level", "生存等级", 110); AddColumn("Status", "账号状态", 85); AddColumn("Note", "备注", 155); AddColumn("Time", "最近查询", 100);
+            AddColumn("Username", "Steam 账号", 160, sortable: true); AddColumn("Source", "标记", 76); AddColumn("GameId", "游戏昵称 / 查询标识", 165);
+            AddColumn("Level", "生存等级", 84, sortable: true); AddColumn("Status", "账号状态", 80); AddColumn("Note", "备注", 155);
+            AddColumn("LoginTime", "最近登录", 90, sortable: true);
+            AddColumn("Time", "最近查询", 90, sortable: true);
             foreach (var action in new[] { new[] { "Login", "登录" }, new[] { "Query", "查询" }, new[] { "Edit", "编辑" } })
                 _grid.Columns.Add(new DataGridViewButtonColumn { Name = action[0], HeaderText = "", Text = action[1], UseColumnTextForButtonValue = true, Width = 48, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
-            foreach (var name in new[] { "Username", "GameId", "Note" }) { _grid.Columns[name].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill; _grid.Columns[name].FillWeight = name == "Note" ? 140 : 150; _grid.Columns[name].MinimumWidth = name == "Note" ? 90 : 110; }
+            foreach (var name in new[] { "Username", "GameId", "Note" })
+            {
+                var column = _grid.Columns[name];
+                column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                column.FillWeight = name == "Note" ? 140 : 150;
+                column.MinimumWidth = name == "Note" ? 80 : 110;
+            }
             _grid.CurrentCellDirtyStateChanged += (_, __) => { if (_grid.IsCurrentCellDirty) _grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
             _grid.CellValueChanged += (_, e) => {
                 if (_rendering || e.RowIndex < 0 || e.ColumnIndex != 0) return;
@@ -117,7 +125,13 @@ namespace SteamLoginLite
                 else if (name == "Edit") Guard(() => Edit(account));
             };
             _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0 && e.ColumnIndex > 0 && _grid.Columns[e.ColumnIndex] is DataGridViewTextBoxColumn && !_busy && !_readOnly) Guard(() => Edit(_grid.Rows[e.RowIndex].Tag as AccountRecord)); };
-            _grid.ColumnHeaderMouseClick += (_, e) => { var key = _grid.Columns[e.ColumnIndex].Name; if (!new[] { "Username", "Level", "Time" }.Contains(key)) return; _descending = _sort == key ? !_descending : key != "Username"; _sort = key; _page = 1; Render(); };
+            _grid.ColumnHeaderMouseClick += (_, e) => {
+                if (e.ColumnIndex < 0) return;
+                var column = _grid.Columns[e.ColumnIndex];
+                if (column.SortMode != DataGridViewColumnSortMode.Programmatic) return;
+                _descending = _sort == column.Name ? !_descending : column.Name != "Username";
+                _sort = column.Name; _page = 1; Render();
+            };
             var context = new ContextMenuStrip();
             context.Items.Add("复制账号", null, (_, __) => Copy(Current()?.Username)); context.Items.Add("复制查询标识", null, (_, __) => Copy(Current()?.EffectiveGameId));
             context.Items.Add("编辑", null, (_, __) => Guard(() => { if (!_busy && !_readOnly && Current() != null) Edit(Current()); }));
@@ -133,7 +147,7 @@ namespace SteamLoginLite
             root.Controls.Add(tools, 0, 0); root.Controls.Add(filters, 0, 1); root.Controls.Add(selection, 0, 2); root.Controls.Add(_grid, 0, 3); root.Controls.Add(paging, 0, 4);
             var status = new StatusStrip(); status.Items.Add(_status); status.Items.Add(_loginProgress); Controls.Add(root); Controls.Add(status);
         }
-        private void AddColumn(string name, string title, int width) => _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = title, Width = width, ReadOnly = true, SortMode = name == "Username" || name == "Level" || name == "Time" ? DataGridViewColumnSortMode.Programmatic : DataGridViewColumnSortMode.NotSortable });
+        private void AddColumn(string name, string title, int width, bool sortable = false) => _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = title, Width = width, ReadOnly = true, SortMode = sortable ? DataGridViewColumnSortMode.Programmatic : DataGridViewColumnSortMode.NotSortable });
         private int PageSize => _pageSize.SelectedItem is int value ? value : 20;
         private AccountRecord Current() => _grid.CurrentRow?.Tag as AccountRecord;
         private List<AccountRecord> Checked() => _data.Accounts.Where(a => _selected.Contains(a.Id)).ToList();
@@ -144,6 +158,7 @@ namespace SteamLoginLite
             var accounts = _data.Accounts.Where(a => (status == "全部账号" || a.Status == status) && new[] { a.Username, a.EffectiveGameId, a.Note, a.Email }.Any(s => (s ?? "").IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0));
             if (_sort == "Username") accounts = _descending ? accounts.OrderByDescending(a => a.Username, StringComparer.OrdinalIgnoreCase) : accounts.OrderBy(a => a.Username, StringComparer.OrdinalIgnoreCase);
             else if (_sort == "Level") accounts = _descending ? accounts.OrderByDescending(a => a.Level ?? -1) : accounts.OrderBy(a => a.Level ?? -1);
+            else if (_sort == "LoginTime") accounts = _descending ? accounts.OrderByDescending(a => a.LastLoginAt) : accounts.OrderBy(a => a.LastLoginAt);
             else if (_sort == "Time") accounts = _descending ? accounts.OrderByDescending(a => a.LastQueryAt) : accounts.OrderBy(a => a.LastQueryAt);
             else accounts = accounts.OrderByDescending(a => a.Id == _data.CurrentAccountId).ThenByDescending(a => a.LastLoginAt);
             return accounts.ToList();
@@ -164,10 +179,11 @@ namespace SteamLoginLite
                     var current = account.Id == _data.CurrentAccountId;
                     var source = current ? (account.Id == switchedId ? "已登录" : "当前") : "";
                     if (account.IsLocalAccount) source += current ? " · 本机" : "本机";
-                    var index = _grid.Rows.Add(_selected.Contains(account.Id), account.Username, source, account.EffectiveGameId, account.Level.HasValue ? (account.Tier.HasValue ? account.Tier + " 阶 · " : "") + account.Level + " 级" : "—", account.Status, account.Note, Stamp(account.LastQueryAt));
+                    var index = _grid.Rows.Add(_selected.Contains(account.Id), account.Username, source, account.EffectiveGameId, account.Level.HasValue ? (account.Tier.HasValue ? account.Tier + " 阶 · " : "") + account.Level + " 级" : "—", account.Status, account.Note, Stamp(account.LastLoginAt), Stamp(account.LastQueryAt));
                     var row = _grid.Rows[index]; row.Tag = account;
                     row.Cells["Source"].ToolTipText = account.IsLocalAccount ? (account.CanUseSavedLogin ? "本机记录，可尝试使用 Steam 已记住的登录状态" : "本机记录，需补充密码或在 Steam 登录") : "工具保存的账号";
                     row.Cells["Note"].ToolTipText = account.Note; row.Cells["GameId"].ToolTipText = account.EffectiveGameId;
+                    row.Cells["LoginTime"].ToolTipText = account.LastLoginAt > 0 ? account.LastLoginText : "暂无工具切号记录";
                     if (current) {
                         row.DefaultCellStyle.BackColor = Color.FromArgb(218, 242, 225);
                         row.DefaultCellStyle.SelectionBackColor = Color.FromArgb(193, 228, 205);
@@ -396,11 +412,13 @@ namespace SteamLoginLite
         private static AppData Demo()
         {
             var data = new AppData();
+            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             for (var i = 0; i < 28; i++) data.Accounts.Add(new AccountRecord {
                 Id = "demo-" + i, Username = "steam_player_" + (i + 1).ToString("00"), GameId = "PUBG_Player_" + (i + 1),
                 Status = new[] { "正常", "正常", "未查询", "临时封禁", "永久封禁" }[i % 5], Level = i % 5 == 2 ? (int?)null : 42 + i * 11,
                 Tier = 1 + i % 5, Note = i % 3 == 0 ? "常用账号" : "", IsLocalAccount = i < 3, CanUseSavedLogin = i < 2,
-                LastQueryAt = i % 5 == 2 ? 0 : DateTimeOffset.Now.ToUnixTimeMilliseconds() - i * 3600000L
+                LastLoginAt = i < 4 ? now - (i + 1) * 3000000L : 0,
+                LastQueryAt = i % 5 == 2 ? 0 : now - i * 3600000L
             });
             data.CurrentAccountId = "demo-0"; return data;
         }
