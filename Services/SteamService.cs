@@ -102,13 +102,7 @@ namespace SteamLoginLite.Services
             TryApplyLoginPreferences(steamPath, username, settings, false);
             token.ThrowIfCancellationRequested();
             Report("starting", "正在启动 Steam，登录 " + username + "…");
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = steamPath,
-                Arguments = "-noreactlogin -login " + QuoteArgument(username) + " " + QuoteArgument(password),
-                WorkingDirectory = Path.GetDirectoryName(steamPath),
-                UseShellExecute = false
-            });
+            StartSteam(steamPath, "-noreactlogin -login " + QuoteArgument(username) + " " + QuoteArgument(password));
             PostLoginCompletion = RunPostLoginActionsAsync(steamPath, username, settings, token);
         }
 
@@ -132,9 +126,23 @@ namespace SteamLoginLite.Services
                 TryApplyLoginPreferences(steamPath, username, settings, false);
                 token.ThrowIfCancellationRequested();
                 Report("starting", "正在启动 Steam，切换到 " + username + "…");
-                Process.Start(new ProcessStartInfo { FileName = steamPath, WorkingDirectory = Path.GetDirectoryName(steamPath), UseShellExecute = false });
+                StartSteam(steamPath);
             }
             PostLoginCompletion = RunPostLoginActionsAsync(steamPath, username, settings, token);
+        }
+
+        private static void StartSteam(string steamPath, string arguments = "")
+        {
+            using (var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = steamPath,
+                Arguments = arguments,
+                WorkingDirectory = Path.GetDirectoryName(steamPath),
+                UseShellExecute = false
+            }))
+            {
+                if (process == null) throw new InvalidOperationException("未能启动 Steam，请检查所选 Steam 程序。");
+            }
         }
 
         internal static void SetAutoLoginUser(RegistryKey key, string username)

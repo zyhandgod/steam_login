@@ -19,6 +19,9 @@ namespace SteamLoginLite
         private SteamService _steam;
         private Action<string, string> _steamHandler;
         private int _loginGeneration;
+        private string _lastSwitchedAccountId;
+        private string _lastSwitchedUsername;
+        private string _lastSwitchedSteamPath;
         private readonly bool _preview;
         private AppData _data;
         private readonly HashSet<string> _selected = new HashSet<string>();
@@ -155,14 +158,17 @@ namespace SteamLoginLite
                 _selected.RemoveWhere(id => !_data.Accounts.Any(a => a.Id == id));
                 _page = Math.Max(1, Math.Min(_page, Math.Max(1, (FilteredCount + PageSize - 1) / PageSize)));
                 _grid.Rows.Clear();
+                var switchedId = FindLastSwitchedAccount()?.Id;
                 foreach (var account in PageAccounts())
                 {
-                    var source = (account.Id == _data.CurrentAccountId ? "当前" : "") + (account.IsLocalAccount ? (account.Id == _data.CurrentAccountId ? " · 本机" : "本机") : "");
+                    var current = account.Id == _data.CurrentAccountId;
+                    var source = current ? (account.Id == switchedId ? "已登录" : "当前") : "";
+                    if (account.IsLocalAccount) source += current ? " · 本机" : "本机";
                     var index = _grid.Rows.Add(_selected.Contains(account.Id), account.Username, source, account.EffectiveGameId, account.Level.HasValue ? (account.Tier.HasValue ? account.Tier + " 阶 · " : "") + account.Level + " 级" : "—", account.Status, account.Note, Stamp(account.LastQueryAt));
                     var row = _grid.Rows[index]; row.Tag = account;
                     row.Cells["Source"].ToolTipText = account.IsLocalAccount ? (account.CanUseSavedLogin ? "本机记录，可尝试使用 Steam 已记住的登录状态" : "本机记录，需补充密码或在 Steam 登录") : "工具保存的账号";
                     row.Cells["Note"].ToolTipText = account.Note; row.Cells["GameId"].ToolTipText = account.EffectiveGameId;
-                    if (account.Id == _data.CurrentAccountId) {
+                    if (current) {
                         row.DefaultCellStyle.BackColor = Color.FromArgb(218, 242, 225);
                         row.DefaultCellStyle.SelectionBackColor = Color.FromArgb(193, 228, 205);
                         row.Cells["Source"].Style.ForeColor = Color.DarkGreen;
@@ -195,11 +201,13 @@ namespace SteamLoginLite
             try { _data = _store.Load(); _readOnly = false; }
             catch (Exception ex) { _data = new AppData(); _readOnly = true; SetStatus("数据读取失败，已禁止覆盖：" + ex.Message); Render(); return; }
             if (string.IsNullOrWhiteSpace(_data.Settings.SteamPath)) _data.Settings.SteamPath = SteamService.FindSteamPath();
-            _data.CurrentAccountId = "";
+            var switched = FindLastSwitchedAccount();
+            _data.CurrentAccountId = switched?.Id ?? "";
             try
             {
                 var local = SteamLocalAccounts.Read(_data.Settings.SteamPath);
-                SteamAccountSync.Merge(_data, local, SteamService.FindActiveAccountName(_data.Settings.SteamPath, local)); Save();
+                var currentName = switched?.Username ?? SteamService.FindActiveAccountName(_data.Settings.SteamPath, local);
+                SteamAccountSync.Merge(_data, local, currentName); Save();
                 SetStatus("已同步本机账号。账号数据保存在 Windows 用户目录，删除程序不会删除账号。");
             }
             catch (Exception ex) { SetStatus("本机记录未同步，已有账号已保留：" + ex.Message); }
@@ -227,6 +235,7 @@ namespace SteamLoginLite
         private void RefreshCurrentSession()
         {
             if (_preview || _readOnly || _data == null || IsDisposed) return;
+            if (FindLastSwitchedAccount() != null) return;
             try {
                 var local = SteamLocalAccounts.Read(_data.Settings.SteamPath);
                 var active = SteamService.FindActiveAccountName(_data.Settings.SteamPath, local);
@@ -234,8 +243,16 @@ namespace SteamLoginLite
                 ApplyCurrentSession(currentId);
             } catch { /* A changing Steam file is retried on the next tick. */ }
         }
+        private AccountRecord FindLastSwitchedAccount()
+        {
+            if (string.IsNullOrEmpty(_lastSwitchedAccountId)
+                || !string.Equals(_lastSwitchedSteamPath, _data.Settings.SteamPath, StringComparison.OrdinalIgnoreCase)) return null;
+            return _data.Accounts.FirstOrDefault(a => a.Id == _lastSwitchedAccountId
+                && string.Equals(a.Username, _lastSwitchedUsername, StringComparison.OrdinalIgnoreCase));
+        }
         internal void ApplyCurrentSession(string currentId)
         {
+            currentId = FindLastSwitchedAccount()?.Id ?? currentId;
             if (_data.CurrentAccountId == currentId) return;
             _data.CurrentAccountId = currentId;
             Render();
@@ -311,35 +328,46 @@ namespace SteamLoginLite
                     await _steam.LaunchAsync(_data.Settings.SteamPath, account.Username, password, _data.Settings, _login.Token);
                 }
                 if (IsDisposed || _login.IsCancellationRequested) return;
-                _data.CurrentAccountId = SteamService.IsTargetSessionReady(_data.Settings.SteamPath, account.Username) ? account.Id : ""; Save(); Render();
+                ApplySteamStatus(generation, accountId, username, "switched", "已切换到 " + username + "。");
             }
             catch (OperationCanceledException) { if (!IsDisposed) ApplySteamStatus(generation, accountId, username, "canceled", "登录处理已停止。"); }
             catch (Exception ex) { if (!IsDisposed) { ApplySteamStatus(generation, accountId, username, "failed", ex.Message); MessageBox.Show(this, ex.Message, "登录未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning); } }
             finally { if (!IsDisposed) { _busy = false; SetEnabled(); } }
         }
-        private void OnSteamStatus(int generation, string accountId, string username, string state, string message)
+        internal void OnSteamStatus(int generation, string accountId, string username, string state, string message)
         {
             if (generation != _loginGeneration || IsDisposed || !IsHandleCreated) return;
-            try { BeginInvoke(new Action(() => ApplySteamStatus(generation, accountId, username, state, message))); } catch { }
+            // Only the switch itself sets the UI status. The service may keep
+            // watching Steam for window preferences after it has returned.
+            if (state != "stopping" && state != "preparing" && state != "starting") return;
+            void ApplyStage()
+            {
+                if (_busy) ApplySteamStatus(generation, accountId, username, state, message);
+            }
+            if (!InvokeRequired) ApplyStage();
+            else
+            {
+                try { BeginInvoke(new Action(ApplyStage)); } catch (InvalidOperationException) { }
+            }
         }
         internal void ApplySteamStatus(int generation, string accountId, string username, string state, string message)
         {
             if (generation != _loginGeneration || IsDisposed) return;
-            _loginProgress.Visible = state == "stopping" || state == "preparing" || state == "starting" || state == "waiting" || state == "applying";
+            _loginProgress.Visible = state == "stopping" || state == "preparing" || state == "starting";
             if (_readOnly) return;
-            if (state == "authenticated")
+            if (state == "switched")
             {
                 var account = _data.Accounts.FirstOrDefault(a => a.Id == accountId && a.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
-                if (account != null)
-                {
-                    account.LastLoginAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-                    _data.CurrentAccountId = account.Id;
-                    try { Save(); }
-                    catch (Exception ex) { SetStatus("Steam 会话已确认，但登录时间保存失败：" + ex.Message); Render(); return; }
-                    Render();
-                }
+                if (account == null) return;
+                _lastSwitchedAccountId = account.Id;
+                _lastSwitchedUsername = username;
+                _lastSwitchedSteamPath = _data.Settings.SteamPath;
+                account.LastLoginAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                _data.CurrentAccountId = account.Id;
+                try { Save(); }
+                catch (Exception ex) { SetStatus("Steam 已切换，但切换时间保存失败：" + ex.Message); Render(); return; }
+                Render();
             }
-            if ((state == "authenticated" || state == "completed") && !_busy && !_preview) Reload();
             SetStatus(message);
         }
         private void Query(List<AccountRecord> accounts)
