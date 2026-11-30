@@ -14,27 +14,34 @@ namespace SteamLoginLite
         private readonly CheckBox _news = new CheckBox { Text = "启动后关闭推荐 / 新闻窗口", AutoSize = true };
         private readonly CheckBox _friends = new CheckBox { Text = "启动后关闭好友列表", AutoSize = true };
         private readonly CheckBox _library = new CheckBox { Text = "登录后打开游戏库", AutoSize = true };
+        private readonly CheckBox _pubg = new CheckBox { Text = "登录后自动启动 PUBG", AutoSize = true };
         private readonly NumericUpDown _delay = new NumericUpDown { Minimum = 2, Maximum = 120, Width = 90 };
         private readonly NumericUpDown _interval = new NumericUpDown { Minimum = 500, Maximum = 30000, Increment = 100, Width = 90 };
         private readonly CheckBox _restoreLocal = new CheckBox { Text = "保存时恢复已删除的本机账号同步", AutoSize = true };
         public bool RestoreLocalAccounts => _restoreLocal.Checked;
         private readonly Label _runtime = new Label { AutoSize = true, MaximumSize = new Size(470, 0) };
         private readonly CancellationTokenSource _closing = new CancellationTokenSource();
-        public AppSettings Settings => new AppSettings { SteamPath = _path.Text.Trim(), CloseRecommendations = _news.Checked, CloseFriendsList = _friends.Checked, OpenLibrary = _library.Checked, StartupDelaySeconds = (int)_delay.Value, QueryIntervalMilliseconds = (int)_interval.Value };
+        public AppSettings Settings => new AppSettings
+        {
+            SteamPath = _path.Text.Trim(), CloseRecommendations = _news.Checked, CloseFriendsList = _friends.Checked,
+            OpenLibrary = _library.Checked, LaunchPubgAfterLogin = _pubg.Checked,
+            StartupDelaySeconds = (int)_delay.Value, QueryIntervalMilliseconds = (int)_interval.Value
+        };
         internal bool[] SmokePreferences => new[] { _news.Checked, _friends.Checked, _library.Checked };
         public SettingsDialog(AppSettings settings, bool hasIgnoredLocalAccounts = false)
         {
-            Text = "偏好设置"; ClientSize = new Size(560, hasIgnoredLocalAccounts ? 530 : 500); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+            Text = "偏好设置"; ClientSize = new Size(560, hasIgnoredLocalAccounts ? 560 : 530); FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent; Font = new Font("Microsoft YaHei UI", 9F); AutoScaleMode = AutoScaleMode.Dpi;
             _path.Text = settings.SteamPath; _news.Checked = settings.CloseRecommendations; _friends.Checked = settings.CloseFriendsList; _library.Checked = settings.OpenLibrary;
+            _pubg.Checked = settings.LaunchPubgAfterLogin;
             _delay.Value = Math.Max(2, Math.Min(120, settings.StartupDelaySeconds)); _interval.Value = Math.Max(500, Math.Min(30000, settings.QueryIntervalMilliseconds));
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 10, AutoScroll = true };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 11, AutoScroll = true };
             root.Controls.Add(new Label { Text = "Steam 主程序路径", AutoSize = true });
             var pathRow = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
             pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
             var browse = new Button { Text = "浏览…", AutoSize = true }; pathRow.Controls.Add(_path, 0, 0); pathRow.Controls.Add(browse, 1, 0); root.Controls.Add(pathRow);
             browse.Click += (_, __) => { using (var dialog = new OpenFileDialog { Filter = "Steam 主程序|steam.exe", CheckFileExists = true }) if (dialog.ShowDialog(this) == DialogResult.OK) _path.Text = dialog.FileName; };
-            root.Controls.Add(_news); root.Controls.Add(_friends); root.Controls.Add(_library);
+            root.Controls.Add(_news); root.Controls.Add(_friends); root.Controls.Add(_library); root.Controls.Add(_pubg);
             var timing = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
             timing.Controls.Add(new Label { Text = "启动后等待（秒）", AutoSize = true, Margin = new Padding(0, 6, 0, 0) }); timing.Controls.Add(_delay);
             timing.Controls.Add(new Label { Text = "查询间隔（毫秒）", AutoSize = true, Margin = new Padding(10, 6, 0, 0) }); timing.Controls.Add(_interval); root.Controls.Add(timing);

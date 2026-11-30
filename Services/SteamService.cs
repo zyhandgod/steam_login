@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using SteamLoginLite.Models;
 
 namespace SteamLoginLite.Services
@@ -19,6 +20,9 @@ namespace SteamLoginLite.Services
         private void Report(string status, string message) { PostLoginStatus?.Invoke(status, message); }
 
         private const uint WmClose = 0x0010;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
+        private const string OpenLibraryArgument = "steam://open/games";
+        private const string LaunchPubgArgument = "-applaunch 578080";
 
         public static string FindSteamPath()
         {
@@ -172,16 +176,21 @@ namespace SteamLoginLite.Services
             {
                 var steamDirectory = Path.GetDirectoryName(steamPath);
                 if (string.IsNullOrWhiteSpace(steamDirectory)) return PreferenceApplyState.Pending;
-                var steamId = FindSteamIdForAccount(Path.Combine(steamDirectory, "config", "loginusers.vdf"), username);
-                if (!steamId.HasValue && !authenticatedAccountId.HasValue) return PreferenceApplyState.Pending;
-                var accountId = authenticatedAccountId ?? (uint)(steamId.Value & uint.MaxValue);
-                var localConfig = Path.Combine(steamDirectory, "userdata", accountId.ToString(), "config", "localconfig.vdf");
+                var accountId = authenticatedAccountId;
+                if (!accountId.HasValue)
+                {
+                    var steamId = FindSteamIdForAccount(Path.Combine(steamDirectory, "config", "loginusers.vdf"), username);
+                    if (!steamId.HasValue) return PreferenceApplyState.Pending;
+                    accountId = unchecked((uint)steamId.Value);
+                }
+                var userDirectory = Path.Combine(steamDirectory, "userdata", accountId.Value.ToString());
+                var localConfig = Path.Combine(userDirectory, "config", "localconfig.vdf");
                 if (!File.Exists(localConfig)) return PreferenceApplyState.Pending;
                 if (requireStableFile && DateTime.UtcNow - File.GetLastWriteTimeUtc(localConfig) < TimeSpan.FromSeconds(2))
                     return PreferenceApplyState.Pending;
                 if (!SteamVdfConfig.ApplyLoginPreferences(localConfig, "UserLocalConfigStore", settings.CloseRecommendations, settings.CloseFriendsList, settings.OpenLibrary))
                     return PreferenceApplyState.Pending;
-                var shared = Path.Combine(steamDirectory, "userdata", accountId.ToString(), "7", "remote", "sharedconfig.vdf");
+                var shared = Path.Combine(userDirectory, "7", "remote", "sharedconfig.vdf");
                 if (File.Exists(shared) && !SteamVdfConfig.ApplyLoginPreferences(shared, "UserRoamingConfigStore", settings.CloseRecommendations, settings.CloseFriendsList, settings.OpenLibrary))
                     return PreferenceApplyState.Pending;
                 return PreferenceApplyState.Applied;
@@ -216,9 +225,12 @@ namespace SteamLoginLite.Services
         private static ulong? FindSteamIdForAccount(string vdfPath, string username)
         {
             if (!File.Exists(vdfPath) || string.IsNullOrWhiteSpace(username)) return null;
-            var account = SteamLocalAccounts.Parse(File.ReadAllText(vdfPath, new UTF8Encoding(false, true)))
-                .Find(a => a.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
-            return account == null ? (ulong?)null : ulong.Parse(account.SteamId);
+            using (var file = File.Open(vdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(file, new UTF8Encoding(false, true)))
+            {
+                var account = SteamLocalAccounts.Parse(reader.ReadToEnd()).Find(a => a.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+                return account == null ? (ulong?)null : ulong.Parse(account.SteamId);
+            }
         }
 
         private static async Task StopSteamAsync(CancellationToken token)
@@ -247,21 +259,40 @@ namespace SteamLoginLite.Services
         }
 
         internal static bool IsTargetSessionReady(string steamPath, string username)
+            => TargetAccountId(steamPath, username, requireKnownId: false).HasValue;
+
+        private static uint? TargetAccountId(string steamPath, string username, bool requireKnownId)
         {
             try
             {
                 var steamId = FindSteamIdForAccount(Path.Combine(Path.GetDirectoryName(steamPath), "config", "loginusers.vdf"), username);
+                if (requireKnownId && !steamId.HasValue) return null;
                 using (var active = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess"))
                 using (var steam = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
                 {
                     var value = active?.GetValue("ActiveUser");
                     var pid = Convert.ToInt32(active?.GetValue("pid") ?? 0);
-                    if (pid <= 0 || !string.Equals(Process.GetProcessById(pid).MainModule.FileName, steamPath, StringComparison.OrdinalIgnoreCase)) return false;
-                    return MatchesTargetSession(steamId, value == null ? 0 : unchecked((uint)Convert.ToInt64(value)),
-                        username, Convert.ToString(steam?.GetValue("AutoLoginUser")));
+                    var accountId = value == null ? 0 : unchecked((uint)Convert.ToInt64(value));
+                    if (accountId == 0 || !ProcessMatchesSteamPath(pid, steamPath)
+                        || pid != Convert.ToInt32(active?.GetValue("pid") ?? 0)) return null;
+                    return MatchesTargetSession(steamId, accountId, username, Convert.ToString(steam?.GetValue("AutoLoginUser")))
+                        ? accountId : (uint?)null;
                 }
             }
-            catch { return false; }
+            catch { return null; }
+        }
+
+        internal static bool ProcessMatchesSteamPath(int pid, string steamPath)
+        {
+            if (pid <= 0 || string.IsNullOrWhiteSpace(steamPath)) return false;
+            using (var process = OpenProcess(ProcessQueryLimitedInformation, false, pid))
+            {
+                if (process.IsInvalid) return false;
+                var imagePath = new StringBuilder(1024);
+                var length = imagePath.Capacity;
+                return QueryFullProcessImageName(process, 0, imagePath, ref length)
+                    && string.Equals(Path.GetFullPath(imagePath.ToString()), Path.GetFullPath(steamPath), StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         internal static bool MatchesTargetSession(ulong? expectedSteamId, uint activeUser, string username, string autoLoginUser)
@@ -284,8 +315,7 @@ namespace SteamLoginLite.Services
             try {
                 using (var active = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess")) {
                     if (Convert.ToInt64(active?.GetValue("ActiveUser") ?? 0) == 0) return false;
-                    var process = Process.GetProcessById(Convert.ToInt32(active?.GetValue("pid") ?? 0));
-                    return string.Equals(process.MainModule.FileName, steamPath, StringComparison.OrdinalIgnoreCase);
+                    return ProcessMatchesSteamPath(Convert.ToInt32(active?.GetValue("pid") ?? 0), steamPath);
                 }
             } catch { return false; }
         }
@@ -298,52 +328,70 @@ namespace SteamLoginLite.Services
                 await Task.Delay(Math.Max(2, settings.StartupDelaySeconds) * 1000, token);
                 var deadline = DateTime.UtcNow.AddSeconds(180);
                 DateTime? readyAt = null;
-                var authenticated = false;
-                var libraryOpened = false;
-                var libraryAttempted = false;
-                while (DateTime.UtcNow < deadline && !token.IsCancellationRequested)
+                var commandsAttempted = false;
+                while (DateTime.UtcNow < deadline)
                 {
-                    // Window preferences apply to this Steam client, independently
-                    // of whether a newly logged-in account has reached loginusers.vdf.
+                    token.ThrowIfCancellationRequested();
                     CloseMatchingSteamWindows(settings);
-                    if (IsTargetSessionReady(steamPath, username))
+                    var accountId = TargetAccountId(steamPath, username, requireKnownId: true);
+                    if (accountId.HasValue)
                     {
-                        if (!readyAt.HasValue) { readyAt = DateTime.UtcNow; Report("applying", "Steam 活动会话已就绪，正在处理窗口…"); }
-                        // Only account-specific file writes require verified identity.
-                        var targetReady = IsTargetSessionReady(steamPath, username);
-                        if (targetReady && !authenticated) { authenticated = true; Report("authenticated", "已确认目标 Steam 会话：" + username + "。"); }
-                        var state = targetReady
-                            ? TryApplyLoginPreferences(steamPath, username, settings, true, ActiveAccountId())
-                            : PreferenceApplyState.Pending;
-                        // A new account's config may arrive late. It must not block
-                        // opening the library or closing the initial popup windows.
-                            if (settings.OpenLibrary && !libraryAttempted)
-                            {
-                                libraryAttempted = true;
-                                try
-                                {
-                                    Process.Start(new ProcessStartInfo { FileName = steamPath, Arguments = "steam://open/library", WorkingDirectory = Path.GetDirectoryName(steamPath), UseShellExecute = false });
-                                    libraryOpened = true;
-                                }
-                                catch (Exception ex) { LogPreferenceWarning(ex); }
-                            }
-                            // Watch config changes through Steam's initial cloud/config refresh.
-                            if (DateTime.UtcNow - readyAt.Value >= TimeSpan.FromSeconds(30))
-                            {
-                                var successful = !settings.OpenLibrary || libraryOpened;
-                                Report(successful ? "completed" : "failed", successful
-                                    ? (state == PreferenceApplyState.Applied ? "登录偏好已保存，Steam 窗口处理已结束。" : "Steam 窗口处理已结束；账号配置尚未就绪，未修改其他账号配置。")
-                                    : "已尝试处理 Steam 窗口，但部分配置或游戏库操作未完成，请查看 steam-service.log。");
-                                if (!successful) LogPreferenceWarning(new InvalidOperationException("登录后处理：配置状态=" + state + "，游戏库启动次数=" + (libraryOpened ? 1 : 0)));
-                                return;
-                            }
+                        if (!readyAt.HasValue) readyAt = DateTime.UtcNow;
+                        TryApplyLoginPreferences(steamPath, username, settings, true, accountId);
+                        if (!commandsAttempted && (settings.OpenLibrary || settings.LaunchPubgAfterLogin))
+                        {
+                            commandsAttempted = await TrySendPostLoginCommandsAsync(settings,
+                                () => TargetAccountId(steamPath, username, requireKnownId: true) == accountId,
+                                argument => SendPostLoginCommand(steamPath, username, argument), token);
+                        }
                     }
+                    // Keep closing late popups and applying preferences during Steam's initial sync.
+                    if (readyAt.HasValue && DateTime.UtcNow - readyAt.Value >= TimeSpan.FromSeconds(30)) return;
                     await Task.Delay(1000, token);
                 }
-                Report("timeout", "等待 " + username + " 登录超时。请在 Steam 完成验证；登录状态失效时，请在 Steam 重新登录并勾选“记住我”后重试。");
+                if (!readyAt.HasValue && (settings.OpenLibrary || settings.LaunchPubgAfterLogin))
+                    Report("post-login-notice", "已执行切号。请在 Steam 完成验证或确认当前账号。");
             }
-            catch (OperationCanceledException) { Report("canceled", "登录后处理已停止。"); }
-            catch (Exception ex) { LogPreferenceWarning(ex); Report("failed", "登录后处理失败，请查看 steam-service.log。"); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                LogPreferenceWarning(ex);
+                Report("post-login-notice", "已执行切号。登录后操作失败，请查看 steam-service.log。");
+            }
+        }
+
+        internal static async Task<bool> TrySendPostLoginCommandsAsync(AppSettings settings, Func<bool> isTargetActive, Action<string> send, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!isTargetActive()) return false;
+            if (settings.OpenLibrary) send(OpenLibraryArgument);
+            if (settings.LaunchPubgAfterLogin)
+            {
+                if (settings.OpenLibrary)
+                {
+                    await Task.Delay(800, token);
+                    if (!isTargetActive()) return true;
+                }
+                token.ThrowIfCancellationRequested();
+                send(LaunchPubgArgument);
+            }
+            return true;
+        }
+
+        private void SendPostLoginCommand(string steamPath, string username, string argument)
+        {
+            var isPubg = argument == LaunchPubgArgument;
+            try
+            {
+                StartSteam(steamPath, argument);
+                if (isPubg) Report("post-login-notice", "已切换到 " + username + "。已请求 Steam 启动 PUBG。");
+            }
+            catch (Exception ex)
+            {
+                var action = isPubg ? "启动 PUBG" : "打开游戏库";
+                LogPreferenceWarning(new InvalidOperationException(action + "失败：" + ex.Message, ex));
+                Report("post-login-notice", "已切换到 " + username + "。" + action + "失败，请查看 steam-service.log。");
+            }
         }
 
         private static void LogPreferenceWarning(Exception exception)
@@ -353,7 +401,7 @@ namespace SteamLoginLite.Services
                 var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamLoginLite");
                 Directory.CreateDirectory(directory);
                 File.AppendAllText(Path.Combine(directory, "steam-service.log"),
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " 自动关闭 Steam 弹窗配置失败：" + exception.GetType().Name + " - " + exception.Message + Environment.NewLine,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " Steam 登录后处理：" + exception.GetType().Name + " - " + exception.Message + Environment.NewLine,
                     new UTF8Encoding(false));
             }
             catch { }
@@ -428,6 +476,11 @@ namespace SteamLoginLite.Services
             result.Append('\\', slashes * 2);
             return result.Append('"').ToString();
         }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process, int flags, StringBuilder name, ref int size);
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);

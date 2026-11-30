@@ -61,6 +61,7 @@ namespace SteamLoginLite.Models
         public bool CloseRecommendations { get; set; } = true;
         public bool CloseFriendsList { get; set; } = true;
         public bool OpenLibrary { get; set; } = true;
+        public bool LaunchPubgAfterLogin { get; set; } = true;
         public int QueryIntervalMilliseconds { get; set; } = 1200;
     }
 }

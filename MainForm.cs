@@ -354,12 +354,16 @@ namespace SteamLoginLite
         internal void OnSteamStatus(int generation, string accountId, string username, string state, string message)
         {
             if (generation != _loginGeneration || IsDisposed || !IsHandleCreated) return;
-            // Only the switch itself sets the UI status. The service may keep
-            // watching Steam for window preferences after it has returned.
-            if (state != "stopping" && state != "preparing" && state != "starting") return;
+            var notice = state == "post-login-notice";
+            if (!notice && state != "stopping" && state != "preparing" && state != "starting") return;
             void ApplyStage()
             {
-                if (_busy) ApplySteamStatus(generation, accountId, username, state, message);
+                if (generation != _loginGeneration || IsDisposed) return;
+                if (notice)
+                {
+                    if (!_busy && FindLastSwitchedAccount()?.Id == accountId) SetStatus(message);
+                }
+                else if (_busy) ApplySteamStatus(generation, accountId, username, state, message);
             }
             if (!InvokeRequired) ApplyStage();
             else

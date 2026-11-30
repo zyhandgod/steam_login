@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -16,6 +19,14 @@ class SessionTest
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
     static void Main()
     {
+        using (var process = Process.GetCurrentProcess())
+        {
+            var binary = process.MainModule.FileName;
+            var equivalent = Path.Combine(Path.GetDirectoryName(binary), ".", Path.GetFileName(binary));
+            Check(SteamService.ProcessMatchesSteamPath(process.Id, equivalent), "A live process is identified through the limited-access image lookup and a normalized path");
+            Check(!SteamService.ProcessMatchesSteamPath(process.Id, equivalent + ".other"), "A different executable cannot be treated as Steam");
+        }
+        CheckPostLoginCommands();
         var registryPath = @"Software\SteamLoginLite.Tests\" + Guid.NewGuid().ToString("N");
         try {
             using (var key = Registry.CurrentUser.CreateSubKey(registryPath)) {
@@ -133,6 +144,9 @@ class SessionTest
         SteamAccountSync.Merge(deleted, records, "player");
         Check(deleted.Accounts.Count == 2, "Explicit settings restore can resync local records without passwords");
         var legacy = serializer.Deserialize<AppData>("{\"Accounts\":[],\"Settings\":{}}");
+        Check(legacy.Settings.LaunchPubgAfterLogin, "Existing settings get the requested automatic PUBG launch default");
+        legacy.Settings.LaunchPubgAfterLogin = false;
+        Check(!serializer.Deserialize<AppData>(serializer.Serialize(legacy)).Settings.LaunchPubgAfterLogin, "Disabling automatic launch survives a settings round trip");
         SteamAccountSync.Merge(legacy, records, "player");
         Check(legacy.Accounts.Count == 2, "Old data without ignore field still syncs normally");
         legacy.IgnoredLocalAccounts = null;
@@ -142,5 +156,43 @@ class SessionTest
         Console.WriteLine("PASS: delete/restart suppression, credential removal, case-insensitive manual add/import, batch delete, explicit restore and legacy compatibility.");
         Console.WriteLine("PASS: no-MostRecent VDF, active-session matching, stale registry, first login, wrong-account rejection.");
         Console.WriteLine("PASS: isolated registry selection, DWORD remember flag, Windows password argument round-trip and canceled launch.");
+    }
+
+    static void CheckPostLoginCommands()
+    {
+        var sent = new List<string>();
+        var settings = new AppSettings();
+        bool Dispatch(Func<bool> active, CancellationToken token = default)
+            => SteamService.TrySendPostLoginCommandsAsync(settings, active, sent.Add, token).GetAwaiter().GetResult();
+
+        Check(!Dispatch(() => false) && sent.Count == 0, "No Steam commands while the target session is unverified");
+        Check(Dispatch(() => true) && sent.SequenceEqual(new[] { "steam://open/games", "-applaunch 578080" }), "Open the correct Steam Library before starting PUBG");
+        sent.Clear();
+        var checks = 0;
+        Check(Dispatch(() => ++checks == 1) && sent.SequenceEqual(new[] { "steam://open/games" }), "A session change between commands blocks PUBG launch");
+        sent.Clear();
+        settings.OpenLibrary = false;
+        Check(Dispatch(() => true) && sent.SequenceEqual(new[] { "-applaunch 578080" }), "PUBG still starts when Library navigation is disabled");
+        sent.Clear();
+        settings.OpenLibrary = true;
+        settings.LaunchPubgAfterLogin = false;
+        Check(Dispatch(() => true) && sent.SequenceEqual(new[] { "steam://open/games" }), "The automatic PUBG switch can be disabled independently");
+        sent.Clear();
+        settings.LaunchPubgAfterLogin = true;
+        using (var source = new CancellationTokenSource())
+        {
+            var canceled = false;
+            try
+            {
+                SteamService.TrySendPostLoginCommandsAsync(settings, () => true, argument =>
+                {
+                    sent.Add(argument);
+                    source.Cancel();
+                }, source.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { canceled = true; }
+            Check(canceled && sent.SequenceEqual(new[] { "steam://open/games" }), "A newer switch or closing the tool cancels the pending PUBG command");
+        }
+        Console.WriteLine("PASS: Steam Library URI, PUBG launch order, independent preferences, verified session, and cancellation.");
     }
 }

@@ -104,6 +104,8 @@ internal static class NativeSmoke
                     Application.DoEvents();
                     var status = form.Controls.OfType<StatusStrip>().Single().Items.OfType<ToolStripStatusLabel>().Single();
                     Check(!form.LoginInProgress && status.Text == "已切换到目标账号。" && nextAccount.LastLoginAt == confirmedLogin, "Background window handling cannot replace the switch result or restart progress");
+                    form.OnSteamStatus(0, nextAccount.Id, nextAccount.Username, "post-login-notice", "已请求 Steam 启动 PUBG。");
+                    Check(!form.LoginInProgress && status.Text == "已请求 Steam 启动 PUBG。" && nextAccount.LastLoginAt == confirmedLogin, "Showing a launch result keeps the switch complete");
                     form.ApplyCurrentSession(currentId);
                     form.ApplyCurrentSession("");
                     Check(form.Data.CurrentAccountId == nextAccount.Id && form.Grid.Rows.Cast<DataGridViewRow>().Any(r => Convert.ToString(r.Cells["Username"].Value).EndsWith(" · 已登录", StringComparison.Ordinal)), "Steam reporting no session or the previous session leaves the switched row selected");
@@ -124,7 +126,14 @@ internal static class NativeSmoke
                     form.SmokeNextPage(); Check(form.Grid.Rows.Count == 8 && form.Grid.Rows.Cast<DataGridViewRow>().All(r => Convert.ToBoolean(r.Cells[0].Value)), "Second page retains selection");
                     form.SmokeSearch("PUBG_Player_28"); Check(form.Grid.Rows.Count == 1 && form.FilteredCount == 1, "Nickname search resets page");
                     form.SmokeSearch(""); form.SmokeClearSelection(); Check(form.SelectionCount == 0 && form.Grid.Rows.Count == 20, "Clear selection and pagination reset");
-                    using (var settings = new SettingsDialog(form.Data.Settings)) Check(settings.SmokePreferences.All(v => v), "Steam preferences preserved");
+                    using (var settings = new SettingsDialog(form.Data.Settings))
+                    {
+                        Check(settings.SmokePreferences.All(v => v) && settings.Settings.LaunchPubgAfterLogin, "Steam preferences and default PUBG launch are enabled");
+                        var layout = settings.Controls.OfType<TableLayoutPanel>().Single();
+                        var pubg = layout.Controls.OfType<CheckBox>().Single(c => c.Text.Contains("自动启动 PUBG"));
+                        pubg.Checked = false;
+                        Check(!settings.Settings.LaunchPubgAfterLogin && settings.Settings.OpenLibrary, "The PUBG checkbox can be saved without changing the Library preference");
+                    }
                     using (var restoreSettings = new SettingsDialog(form.Data.Settings, true)) {
                         Check(!restoreSettings.RestoreLocalAccounts, "Deleted accounts are not restored by default");
                         var layout = restoreSettings.Controls.OfType<TableLayoutPanel>().Single();
